@@ -1,0 +1,389 @@
+from app.core.config import settings
+from app.core.logger import logger
+from app.model.extraction_response import ExtractionResponse, ExtractedEntity, ExtractedStateChange, ExtractedRelationship, ExtractedEvent, ExtractedKnowledge
+from spacy.language import Language
+from spacy.tokens import Doc, Span, Token
+from app.agent.constants import SPACY_LABEL_MAP, STATE_PATTERNS, RELATIONSHIP_PATTERNS, VERB_TO_RELATIONSHIP, EVENT_PATTERNS, KNOW_PATTERNS
+import spacy
+import time
+import re
+
+
+class ExtractorAgent:
+
+    def __init__(self, model: str):
+        self._nlp: Language | None = None
+
+        # SpaCy model load
+        self._nlp = spacy.load(model)
+        logger.info(f"SpaCy model loaded ({model})")
+
+
+    # Extraction pipeline
+    # spaCy → entities → parsing → relationship/events → pattern matching → state changes, facts
+    def extract(self, text: str, known_entity_names: list[str] | None = None, language: str = "it") -> ExtractionResponse:
+        t0 = time.perf_counter()
+        known = {n.lower() for n in (known_entity_names or [])}
+
+        doc = self._nlp(text)
+        entities = self._extract_entities(doc, known)
+        all_names = known | {e.name.lower() for e in entities}
+        state_changes = self._extract_states(doc, all_names)
+        relationships = self._extract_relationships(doc, all_names)
+        events = self._extract_events(doc, all_names)
+        knowledge = self._extract_knowledge(doc, all_names)
+        facts = self._extract_facts(doc)
+
+        elapsed = (time.perf_counter() - t0) * 1000
+
+        return ExtractionResponse(
+            entities=entities,
+            state_changes=state_changes,
+            relationships=relationships,
+            events=events,
+            knowledge_updates=knowledge,
+            facts=facts,
+            language=language,
+            sentences_analyzed=len(list(doc.sents)),
+            processing_time_ms=round(elapsed, 2),
+        )
+
+
+    # ==========================================================================
+    # Entities
+    # ==========================================================================
+
+    # Extract entities from processed document
+    def _extract_entities(self, doc: Doc, known: set[str]) -> list[ExtractedEntity]:
+        entities: list[ExtractedEntity] = []
+        seen: set[str] = set()
+
+        for ent in doc.ents:
+            name = ent.text.strip()
+            name_lower = name.lower()
+
+            # Skip known and duplicates
+            if name_lower in known or name_lower in seen:
+                continue
+            if len(name) < 2:
+                continue
+
+            entity_type = SPACY_LABEL_MAP.get(ent.label_, "")
+            if not entity_type:
+                continue
+
+            # Build description from surrounding context
+            sent = ent.sent
+            description = self._build_entity_description(name, sent, doc)
+
+            entities.append(ExtractedEntity(
+                name=name,
+                entity_type=entity_type,
+                description=description,
+                confidence=1.0,
+                spacy_label=ent.label_,
+                start_char=ent.start_char,
+                end_char=ent.end_char,
+            ))
+            seen.add(name_lower)
+
+        return entities
+
+
+    # Extract a description from the sentence containing the entity
+    def _build_entity_description(self, name: str, sent: Span, _doc: Doc) -> str:
+        text = sent.text.strip()
+        if len(text) < 200:
+            return text
+
+        idx = text.lower().find(name.lower())
+        if idx >= 0:
+            start = max(0, idx - 80)
+            end = min(len(text), idx + len(name) + 80)
+            return "..." + text[start:end] + "..."
+
+        return text[:200]
+    
+
+    # ==========================================================================
+    # State changes
+    # ==========================================================================
+
+    # Extract states from processed document 
+    def _extract_states(self, doc: Doc, all_names: set[str]) -> list[ExtractedStateChange]:
+        states: list[ExtractedStateChange] = []
+        text_lower = doc.text.lower()
+        for pattern_str, state_info in STATE_PATTERNS.items():
+            if re.search(pattern_str, text_lower):
+                affected = self._find_affected_entity(doc, pattern_str, all_names)
+                if affected:
+                    states.append(ExtractedStateChange(
+                        entity_name=affected,
+                        state_key=state_info["state_key"],
+                        category=state_info["category"],
+                        state_value=state_info["state_key"],
+                        severity=0.6,
+                        implications=state_info["implications"],
+                    ))
+
+        return states
+
+
+    # Find which entity is most likely affected by a state pattern
+    def _find_affected_entity(self, doc: Doc, pattern: str, all_names: set[str]) -> str | None:
+        matching_sents = (s for s in doc.sents if re.search(pattern, s.text.lower()))
+        for sent in matching_sents:
+            result = self._entity_from_sent(sent, all_names)
+            if result:
+                return result
+
+        return None
+
+    def _entity_from_sent(self, sent: Span, all_names: set[str]) -> str | None:
+        for ent in sent.ents:
+            if ent.label_ in ("PER", "LOC", "ORG", "FAC"):
+                return ent.text
+        sent_lower = sent.text.lower()
+
+        return next((name for name in all_names if name in sent_lower), None)
+
+
+    # ==========================================================================
+    # Relationships
+    # ==========================================================================
+
+    # Extract relationships from processed document
+    def _extract_relationships(self, doc: Doc, all_names: set[str]) -> list[ExtractedRelationship]:
+        relationships: list[ExtractedRelationship] = []
+
+        for sent in doc.sents:
+            sent_text = sent.text.lower()
+
+            # Pattern-based relationship detection
+            for pattern, rel_type in RELATIONSHIP_PATTERNS.items():
+                match = re.search(pattern, sent_text)
+                if match:
+                    entities_in_sent = [ent for ent in sent.ents if ent.label_ in ("PER", "LOC", "ORG", "FAC")]
+                    known_in_sent = [n for n in all_names if n in sent_text]
+
+                    # Need at least 2 entity references for a relationship
+                    all_refs = [e.text for e in entities_in_sent] + known_in_sent
+                    unique_refs = list(dict.fromkeys(all_refs))  # dedupe preserving order
+
+                    if len(unique_refs) >= 2:
+                        relationships.append(ExtractedRelationship(
+                            source_name=unique_refs[0],
+                            target_name=unique_refs[1],
+                            relationship_type=rel_type,
+                            details=sent.text.strip()[:200],
+                        ))
+
+            # Dependency-based: subject → verb → object
+            if settings.ENABLE_DEPENDENCY_PARSE:
+                dep_rels = self._extract_dep_relationships(sent, all_names)
+                relationships.extend(dep_rels)
+
+        return self._dedupe_relationships(relationships)
+
+
+    # Use dependency parse to find subject-verb-object patterns
+    def _extract_dep_relationships(self, sent: Span, all_names: set[str]) -> list[ExtractedRelationship]:
+        root_verbs = (t for t in sent if t.dep_ == "ROOT" and t.pos_ == "VERB")
+
+        return [
+            rel for token in root_verbs
+            if (rel := self._build_dep_relationship(token, sent, all_names))
+        ]
+
+    def _build_dep_relationship(self, token: Token, sent: Span, all_names: set[str]) -> ExtractedRelationship | None:
+        subject, obj = self._extract_subject_object(token, all_names)
+        if not subject or not obj or subject == obj:
+            return None
+        
+        # Map Italian verb lemma to relationship type
+        rel_type = VERB_TO_RELATIONSHIP.get(token.lemma_)
+        if not rel_type:
+            return None
+
+        return ExtractedRelationship(
+            source_name=subject,
+            target_name=obj,
+            relationship_type=rel_type,
+            details=sent.text.strip()[:200],
+        )
+
+    def _extract_subject_object(self, token: Token, all_names: set[str]) -> tuple[str | None, str | None]:
+        subject = None
+        obj = None
+        for child in token.children:
+            if child.dep_ in ("nsubj", "nsubj:pass"):
+                subject = self._resolve_entity_name(child, all_names)
+            elif child.dep_ in ("obj", "dobj", "iobj"):
+                obj = self._resolve_entity_name(child, all_names)
+            elif child.dep_ == "obl" and not obj:
+                obj = self._resolve_entity_name(child, all_names)
+
+        return subject, obj
+
+
+    # Resolve a token to an entity name (checking NER and known names)
+    def _resolve_entity_name(self, token: Token, all_names: set[str]) -> str | None:
+        # Check if token is part of a named entity
+        if token.ent_type_ in ("PER", "LOC", "ORG", "FAC"):
+        
+            # Get the full entity span
+            for ent in token.doc.ents:
+                if token.i >= ent.start and token.i < ent.end:
+                    return ent.text
+        
+        # Check subtree for entity
+        subtree_text = " ".join(t.text for t in token.subtree)
+        for name in all_names:
+            if name in subtree_text.lower():
+                return name
+        
+        return None
+
+
+    @staticmethod
+    def _dedupe_relationships(rels: list[ExtractedRelationship]) -> list[ExtractedRelationship]:
+        seen: set[tuple[str, str, str]] = set()
+        result = []
+        for r in rels:
+            key = (r.source_name.lower(), r.target_name.lower(), r.relationship_type)
+            if key not in seen:
+                seen.add(key)
+                result.append(r)
+
+        return result
+
+
+    # ==========================================================================
+    # Events
+    # ==========================================================================
+
+    # Extract events from processed document
+    def _extract_events(self, doc: Doc, all_names: set[str]) -> list[ExtractedEvent]:
+        return [
+            event for sent in doc.sents
+            if (event := self._detect_event(sent, all_names))
+        ]
+
+    def _detect_event(self, sent: Span, all_names: set[str]) -> ExtractedEvent | None:
+        sent_lower = sent.text.lower()
+        event_type = self._match_event_type(sent_lower)
+        if not event_type:
+            return None
+        caused_by, affected = self._extract_event_participants(sent, all_names)
+
+        return ExtractedEvent(
+            description=sent.text.strip(),
+            caused_by=caused_by,
+            affected_entities=list(dict.fromkeys(affected)),
+            event_type=event_type,
+        )
+
+    def _match_event_type(self, text: str) -> str | None:
+        for pattern, event_type in EVENT_PATTERNS.items():
+            if re.search(pattern, text):
+                return event_type
+
+        return None
+
+    def _extract_event_participants(self, sent: Span, all_names: set[str]) -> tuple[str, list[str]]:
+        caused_by, affected = self._participants_from_deps(sent, all_names)
+        caused_by, affected = self._enrich_from_ner(sent, caused_by, affected)
+
+        return caused_by, affected
+
+    def _participants_from_deps(self, sent: Span, all_names: set[str]) -> tuple[str, list[str]]:
+        caused_by = ""
+        affected: list[str] = []
+        for token in sent:
+            if token.pos_ not in ("PROPN", "NOUN"):
+                continue
+            name = self._resolve_entity_name(token, all_names)
+            if not name:
+                continue
+            if token.dep_ in ("nsubj", "nsubj:pass"):
+                caused_by = name
+            elif token.dep_ in ("obj", "dobj"):
+                affected.append(name)
+
+        return caused_by, affected
+
+    def _enrich_from_ner(self, sent: Span, caused_by: str, affected: list[str]) -> tuple[str, list[str]]:
+        for ent in sent.ents:
+            if ent.label_ != "PER":
+                continue
+            if not caused_by:
+                caused_by = ent.text
+            elif ent.text.lower() != caused_by.lower():
+                affected.append(ent.text)
+
+        return caused_by, affected
+
+
+    # ==========================================================================
+    # Knowledge
+    # ==========================================================================
+
+    # Extract knowledge from processed document
+    def _extract_knowledge(self, doc: Doc, _all_names: set[str]) -> list[ExtractedKnowledge]:
+        knowledge: list[ExtractedKnowledge] = []
+
+        for sent in doc.sents:
+            sent_lower = sent.text.lower()
+
+            ktype = None
+            for pattern, t in KNOW_PATTERNS:
+                if re.search(pattern, sent_lower):
+                    ktype = t
+                    break
+            if not ktype:
+                continue
+
+            ents = list(sent.ents)
+            character_name = next((e.text for e in ents if e.label_ == "PER"), None)
+            if not character_name:
+                continue
+
+            subjects = [e.text for e in ents if e.label_ in ("PER", "LOC", "ORG")]
+            if len(subjects) < 2:
+                continue
+
+            knowledge.append(
+                ExtractedKnowledge(
+                    character_name=character_name,
+                    subject_name=subjects[1],
+                    knowledge_type=ktype,
+                    details=sent.text.strip()[:200],
+                )
+            )
+
+        return knowledge
+
+
+    # ==========================================================================
+    # Facts
+    # ==========================================================================
+
+    # Extract general world-building facts from descriptive sentences
+    def _extract_facts(self, doc: Doc) -> list[str]:
+        facts: list[str] = []
+        for sent in doc.sents:
+            text = sent.text.strip()
+
+            # Skip if too short or too long
+            if len(text) < 20 or len(text) > 300:
+                continue
+
+            # Descriptive sentences (contains adjectives/descriptions, no strong action verbs)
+            has_description = any(t.pos_ == "ADJ" for t in sent)
+            has_location = any(e.label_ in ("LOC", "GPE", "FAC") for e in sent.ents)
+
+            if has_description and has_location:
+                facts.append(text)
+
+        # Limit facts
+        return facts[:10]

@@ -25,12 +25,13 @@ class ExtractorAgent:
         logger.debug(f"Incoming text: {text}")
         logger.info("Extraction started")
         t0 = time.perf_counter()
-        known = {n.lower() for n in (known_entity_names or [])}
+        known_original = set(known_entity_names or [])
+        known = {n.lower() for n in known_original}
 
         doc = self._nlp(text)
         raw_entities = self._extract_entities(doc, known)
-        entities, alias_map = self._deduplicate_entities(raw_entities, known)
-        all_names = known | {e.name.lower() for e in entities}
+        entities, alias_map = self._deduplicate_entities(raw_entities, known_original)
+        all_names = {n.lower() for n in known_original} | {e.name.lower() for e in entities}
         state_changes = self._extract_states(doc, all_names, alias_map)
         relationships = self._extract_relationships(doc, all_names, alias_map)
         events = self._extract_events(doc, all_names, alias_map)
@@ -68,7 +69,8 @@ class ExtractorAgent:
             canonical = self._find_canonical_name(ent.name, known)
             if canonical:
                 alias_map[ent.name.lower()] = canonical
-                logger.debug(f"Dedup: '{ent.name}' → known '{canonical}'")
+                alias_map[canonical.lower()] = canonical
+                logger.debug(f"Deduplicate: '{ent.name}' -> known '{canonical}'")
             else:
                 surviving.append(ent)
 
@@ -79,16 +81,17 @@ class ExtractorAgent:
         canonical_names: list[str] = []
 
         for ent in surviving:
-            match = self._find_canonical_name(ent.name, {n.lower() for n in canonical_names})
+            match = self._find_canonical_name(ent.name, set(canonical_names))
             if match:
                 alias_map[ent.name.lower()] = match
+                alias_map[match.lower()] = match
 
                 # Merge description if the short form has unique info
                 for existing in deduplicated:
                     if existing.name.lower() == match.lower():
                         existing.description = self._merge_descriptions(existing.description, ent.description)
                         break
-                logger.debug(f"Dedup: '{ent.name}' → '{match}'")
+                logger.debug(f"Deduplicate: '{ent.name}' -> '{match}'")
             else:
                 deduplicated.append(ent)
                 canonical_names.append(ent.name)
@@ -102,12 +105,12 @@ class ExtractorAgent:
         name_parts = name_lower.split()
 
         for candidate in candidates:
-            candidate_str = candidate if isinstance(candidate, str) else str(candidate)
+            candidate_str = (candidate if isinstance(candidate, str) else str(candidate)).lower()
             candidate_parts = candidate_str.split()
 
             # Exact match
             if name_lower == candidate_str:
-                return candidate
+                return self._original_case(candidate_str, candidates)
 
             # Name is a token inside candidate ("Rick" in "Rick Grimes")
             if name_lower in candidate_parts:
@@ -118,12 +121,12 @@ class ExtractorAgent:
                 return name
 
             # Share first/last token
-            if self._shares_edge(name_parts, candidate_parts):
+            if self._shares_edge_short_long(name_parts, candidate_parts):
                 if len(name) >= len(candidate_str):
                     return name
                 return self._original_case(candidate, candidates)
 
-            return None
+        return None
 
     def _shares_edge(self, name_parts, candidate_parts) -> bool:
         return (
@@ -131,6 +134,16 @@ class ExtractorAgent:
             and bool(candidate_parts)
             and (name_parts[0] == candidate_parts[0] or name_parts[-1] == candidate_parts[-1])
         )
+
+    # Only consider edge-sharing when comparing short-form (1 token) to long-form (>=2 tokens)
+    def _shares_edge_short_long(self, name_parts: list[str], candidate_parts: list[str]) -> bool:
+        if len(name_parts) == 1 and len(candidate_parts) >= 2:
+            return name_parts[0] == candidate_parts[0] or name_parts[0] == candidate_parts[-1]
+
+        if len(candidate_parts) == 1 and len(name_parts) >= 2:
+            return candidate_parts[0] == name_parts[0] or candidate_parts[0] == name_parts[-1]
+
+        return False
 
 
     # Recover original casing from candidates set
@@ -254,8 +267,12 @@ class ExtractorAgent:
         return None
 
     def _entity_from_sent(self, sent: Span, all_names: set[str]) -> str | None:
+        # Prefer people first
         for ent in sent.ents:
-            if ent.label_ in ("PER", "LOC", "ORG", "FAC"):
+            if ent.label_ == "PER":
+                return ent.text
+        for ent in sent.ents:
+            if ent.label_ in ("LOC", "ORG", "FAC"):
                 return ent.text
         sent_lower = sent.text.lower()
 

@@ -22,6 +22,8 @@ class ExtractorAgent:
     # Extraction pipeline
     # spaCy → entities → parsing → relationship/events → pattern matching → state changes, facts
     def extract(self, text: str, known_entity_names: list[str] | None = None, language: str = "it") -> ExtractionResponse:
+        logger.info(f"Incoming text: {text}")
+        logger.info("Extraction started")
         t0 = time.perf_counter()
         known = {n.lower() for n in (known_entity_names or [])}
 
@@ -33,8 +35,9 @@ class ExtractorAgent:
         events = self._extract_events(doc, all_names)
         knowledge = self._extract_knowledge(doc, all_names)
         facts = self._extract_facts(doc)
-
         elapsed = (time.perf_counter() - t0) * 1000
+
+        logger.info("Extraction completed")
 
         return ExtractionResponse(
             entities=entities,
@@ -85,6 +88,9 @@ class ExtractorAgent:
                 start_char=ent.start_char,
                 end_char=ent.end_char,
             ))
+
+            logger.info(f"Found entity (name: {name}, type: {entity_type}, description: {description})")
+
             seen.add(name_lower)
 
         return entities
@@ -125,6 +131,8 @@ class ExtractorAgent:
                         severity=0.6,
                         implications=state_info["implications"],
                     ))
+
+                    logger.info(f"Found state (affected: {affected}, key: {state_info["state_key"]}, category: {state_info["category"]})")
 
         return states
 
@@ -177,6 +185,8 @@ class ExtractorAgent:
                             relationship_type=rel_type,
                             details=sent.text.strip()[:200],
                         ))
+
+                        logger.info(f"Found relationship (source: {unique_refs[0]}, target: {unique_refs[1]}, type: {rel_type})")
 
             # Dependency-based: subject → verb → object
             if settings.ENABLE_DEPENDENCY_PARSE:
@@ -276,6 +286,8 @@ class ExtractorAgent:
             return None
         caused_by, affected = self._extract_event_participants(sent, all_names)
 
+        logger.info(f"Found event (caused by: {caused_by}, affected: {affected}, type: {event_type}, description: {sent.text.strip()})")
+
         return ExtractedEvent(
             description=sent.text.strip(),
             caused_by=caused_by,
@@ -361,6 +373,8 @@ class ExtractorAgent:
                 )
             )
 
+            logger.info(f"Found knowledge (character: {character_name}, type: {ktype}, subject: {subjects[1]})")
+
         return knowledge
 
 
@@ -384,6 +398,8 @@ class ExtractorAgent:
 
             if has_description and has_location:
                 facts.append(text)
+
+                logger.info(f"Found fact ({text})")
 
         # Limit facts
         return facts[:10]

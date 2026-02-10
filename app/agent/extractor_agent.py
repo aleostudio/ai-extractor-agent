@@ -20,7 +20,7 @@ class ExtractorAgent:
 
 
     # Extraction pipeline
-    # spaCy → entities → parsing → relationship/events → pattern matching → state changes, facts
+    # spaCy → entities → dedup → parsing → relationship/events → pattern matching → state changes, facts
     def extract(self, text: str, known_entity_names: list[str] | None = None, language: str = "it") -> ExtractionResponse:
         logger.debug(f"Incoming text: {text}")
         logger.info("Extraction started")
@@ -28,12 +28,13 @@ class ExtractorAgent:
         known = {n.lower() for n in (known_entity_names or [])}
 
         doc = self._nlp(text)
-        entities = self._extract_entities(doc, known)
+        raw_entities = self._extract_entities(doc, known)
+        entities, alias_map = self._deduplicate_entities(raw_entities, known)
         all_names = known | {e.name.lower() for e in entities}
-        state_changes = self._extract_states(doc, all_names)
-        relationships = self._extract_relationships(doc, all_names)
-        events = self._extract_events(doc, all_names)
-        knowledge = self._extract_knowledge(doc, all_names)
+        state_changes = self._extract_states(doc, all_names, alias_map)
+        relationships = self._extract_relationships(doc, all_names, alias_map)
+        events = self._extract_events(doc, all_names, alias_map)
+        knowledge = self._extract_knowledge(doc, all_names, alias_map)
         facts = self._extract_facts(doc)
         elapsed = (time.perf_counter() - t0) * 1000
         processing_time = round(elapsed, 2)
@@ -51,6 +52,109 @@ class ExtractorAgent:
             sentences_analyzed=len(list(doc.sents)),
             processing_time_ms=processing_time,
         )
+
+
+    # ==========================================================================
+    # Entity deduplication
+    # ==========================================================================
+
+    # Merge entities that are short forms of each other and returns deduplicated list and alias_map: {short_lower: canonical_name}
+    def _deduplicate_entities(self, entities: list[ExtractedEntity], known: set[str]) -> tuple[list[ExtractedEntity], dict[str, str]]:
+        alias_map: dict[str, str] = {}
+
+        # Resolve against known names (from memory service)
+        surviving: list[ExtractedEntity] = []
+        for ent in entities:
+            canonical = self._find_canonical_name(ent.name, known)
+            if canonical:
+                alias_map[ent.name.lower()] = canonical
+                logger.debug(f"Dedup: '{ent.name}' → known '{canonical}'")
+            else:
+                surviving.append(ent)
+
+        # Resolve within the batch (short form → longest form) and sort by name length descending so longest names come first
+        surviving.sort(key=lambda e: len(e.name), reverse=True)
+
+        deduplicated: list[ExtractedEntity] = []
+        canonical_names: list[str] = []
+
+        for ent in surviving:
+            match = self._find_canonical_name(ent.name, {n.lower() for n in canonical_names})
+            if match:
+                alias_map[ent.name.lower()] = match
+
+                # Merge description if the short form has unique info
+                for existing in deduplicated:
+                    if existing.name.lower() == match.lower():
+                        existing.description = self._merge_descriptions(existing.description, ent.description)
+                        break
+                logger.debug(f"Dedup: '{ent.name}' → '{match}'")
+            else:
+                deduplicated.append(ent)
+                canonical_names.append(ent.name)
+
+        return deduplicated, alias_map
+
+
+    # Check if name is a short form of any candidate
+    def _find_canonical_name(self, name: str, candidates: set[str]) -> str | None:
+        name_lower = name.lower()
+        name_parts = name_lower.split()
+
+        for candidate in candidates:
+            candidate_str = candidate if isinstance(candidate, str) else str(candidate)
+            candidate_parts = candidate_str.split()
+
+            # Exact match
+            if name_lower == candidate_str:
+                return candidate
+
+            # Name is a token inside candidate ("Rick" in "Rick Grimes")
+            if name_lower in candidate_parts:
+                return self._original_case(candidate, candidates)
+
+            # Candidate is a token inside name ("Rick" in "Rick Grimes")
+            if candidate_str in name_parts:
+                return name
+
+            # Share first/last token
+            if self._shares_edge(name_parts, candidate_parts):
+                if len(name) >= len(candidate_str):
+                    return name
+                return self._original_case(candidate, candidates)
+
+            return None
+
+    def _shares_edge(self, name_parts, candidate_parts) -> bool:
+        return (
+            bool(name_parts)
+            and bool(candidate_parts)
+            and (name_parts[0] == candidate_parts[0] or name_parts[-1] == candidate_parts[-1])
+        )
+
+
+    # Recover original casing from candidates set
+    @staticmethod
+    def _original_case(name_lower: str, candidates: set[str]) -> str:
+        for c in candidates:
+            if c.lower() == name_lower.lower():
+                return c
+        return name_lower
+
+
+    # Append new description if it adds info
+    @staticmethod
+    def _merge_descriptions(existing: str, new: str) -> str:
+        if not new or new in existing:
+            return existing
+        if existing in new:
+            return new
+        return f"{existing} {new}"
+
+
+    # Resolve a name through the alias map
+    def _resolve_name(self, name: str, alias_map: dict[str, str]) -> str:
+        return alias_map.get(name.lower(), name)
 
 
     # ==========================================================================
@@ -110,20 +214,21 @@ class ExtractorAgent:
             return "..." + text[start:end] + "..."
 
         return text[:200]
-    
+
 
     # ==========================================================================
     # State changes
     # ==========================================================================
 
-    # Extract states from processed document 
-    def _extract_states(self, doc: Doc, all_names: set[str]) -> list[ExtractedStateChange]:
+    # Extract states from processed document
+    def _extract_states(self, doc: Doc, all_names: set[str], alias_map: dict[str, str]) -> list[ExtractedStateChange]:
         states: list[ExtractedStateChange] = []
         text_lower = doc.text.lower()
         for pattern_str, state_info in STATE_PATTERNS.items():
             if re.search(pattern_str, text_lower):
                 affected = self._find_affected_entity(doc, pattern_str, all_names)
                 if affected:
+                    affected = self._resolve_name(affected, alias_map)
                     states.append(ExtractedStateChange(
                         entity_name=affected,
                         state_key=state_info["state_key"],
@@ -133,7 +238,7 @@ class ExtractorAgent:
                         implications=state_info["implications"],
                     ))
 
-                    logger.debug(f"Found state (affected: {affected}, key: {state_info["state_key"]}, category: {state_info["category"]})")
+                    logger.debug(f"Found state (affected: {affected}, key: {state_info['state_key']}, category: {state_info['category']})")
 
         return states
 
@@ -162,7 +267,7 @@ class ExtractorAgent:
     # ==========================================================================
 
     # Extract relationships from processed document
-    def _extract_relationships(self, doc: Doc, all_names: set[str]) -> list[ExtractedRelationship]:
+    def _extract_relationships(self, doc: Doc, all_names: set[str], alias_map: dict[str, str]) -> list[ExtractedRelationship]:
         relationships: list[ExtractedRelationship] = []
 
         for sent in doc.sents:
@@ -176,7 +281,7 @@ class ExtractorAgent:
                     known_in_sent = [n for n in all_names if n in sent_text]
 
                     # Need at least 2 entity references for a relationship
-                    all_refs = [e.text for e in entities_in_sent] + known_in_sent
+                    all_refs = [self._resolve_name(e.text, alias_map) for e in entities_in_sent] + [self._resolve_name(n, alias_map) for n in known_in_sent]
                     unique_refs = list(dict.fromkeys(all_refs))  # dedupe preserving order
 
                     if len(unique_refs) >= 2:
@@ -191,26 +296,31 @@ class ExtractorAgent:
 
             # Dependency-based: subject → verb → object
             if settings.ENABLE_DEPENDENCY_PARSE:
-                dep_rels = self._extract_dep_relationships(sent, all_names)
+                dep_rels = self._extract_dep_relationships(sent, all_names, alias_map)
                 relationships.extend(dep_rels)
 
         return self._dedupe_relationships(relationships)
 
 
     # Use dependency parse to find subject-verb-object patterns
-    def _extract_dep_relationships(self, sent: Span, all_names: set[str]) -> list[ExtractedRelationship]:
+    def _extract_dep_relationships(self, sent: Span, all_names: set[str], alias_map: dict[str, str]) -> list[ExtractedRelationship]:
         root_verbs = (t for t in sent if t.dep_ == "ROOT" and t.pos_ == "VERB")
 
         return [
             rel for token in root_verbs
-            if (rel := self._build_dep_relationship(token, sent, all_names))
+            if (rel := self._build_dep_relationship(token, sent, all_names, alias_map))
         ]
 
-    def _build_dep_relationship(self, token: Token, sent: Span, all_names: set[str]) -> ExtractedRelationship | None:
+    def _build_dep_relationship(self, token: Token, sent: Span, all_names: set[str], alias_map: dict[str, str]) -> ExtractedRelationship | None:
         subject, obj = self._extract_subject_object(token, all_names)
         if not subject or not obj or subject == obj:
             return None
-        
+
+        subject = self._resolve_name(subject, alias_map)
+        obj = self._resolve_name(obj, alias_map)
+        if subject == obj:
+            return None
+
         # Map Italian verb lemma to relationship type
         rel_type = VERB_TO_RELATIONSHIP.get(token.lemma_)
         if not rel_type:
@@ -241,18 +351,18 @@ class ExtractorAgent:
     def _resolve_entity_name(self, token: Token, all_names: set[str]) -> str | None:
         # Check if token is part of a named entity
         if token.ent_type_ in ("PER", "LOC", "ORG", "FAC"):
-        
+
             # Get the full entity span
             for ent in token.doc.ents:
                 if token.i >= ent.start and token.i < ent.end:
                     return ent.text
-        
+
         # Check subtree for entity
         subtree_text = " ".join(t.text for t in token.subtree)
         for name in all_names:
             if name in subtree_text.lower():
                 return name
-        
+
         return None
 
 
@@ -274,18 +384,18 @@ class ExtractorAgent:
     # ==========================================================================
 
     # Extract events from processed document
-    def _extract_events(self, doc: Doc, all_names: set[str]) -> list[ExtractedEvent]:
+    def _extract_events(self, doc: Doc, all_names: set[str], alias_map: dict[str, str]) -> list[ExtractedEvent]:
         return [
             event for sent in doc.sents
-            if (event := self._detect_event(sent, all_names))
+            if (event := self._detect_event(sent, all_names, alias_map))
         ]
 
-    def _detect_event(self, sent: Span, all_names: set[str]) -> ExtractedEvent | None:
+    def _detect_event(self, sent: Span, all_names: set[str], alias_map: dict[str, str]) -> ExtractedEvent | None:
         sent_lower = sent.text.lower()
         event_type = self._match_event_type(sent_lower)
         if not event_type:
             return None
-        caused_by, affected = self._extract_event_participants(sent, all_names)
+        caused_by, affected = self._extract_event_participants(sent, all_names, alias_map)
 
         logger.debug(f"Found event (caused by: {caused_by}, affected: {affected}, type: {event_type}, description: {sent.text.strip()})")
 
@@ -303,9 +413,15 @@ class ExtractorAgent:
 
         return None
 
-    def _extract_event_participants(self, sent: Span, all_names: set[str]) -> tuple[str, list[str]]:
+    def _extract_event_participants(self, sent: Span, all_names: set[str], alias_map: dict[str, str]) -> tuple[str, list[str]]:
         caused_by, affected = self._participants_from_deps(sent, all_names)
         caused_by, affected = self._enrich_from_ner(sent, caused_by, affected)
+
+        # Resolve aliases
+        caused_by = self._resolve_name(caused_by, alias_map) if caused_by else ""
+        affected = [self._resolve_name(a, alias_map) for a in affected]
+        # Remove duplicates after alias resolution
+        affected = list(dict.fromkeys(a for a in affected if a != caused_by))
 
         return caused_by, affected
 
@@ -342,7 +458,7 @@ class ExtractorAgent:
     # ==========================================================================
 
     # Extract knowledge from processed document
-    def _extract_knowledge(self, doc: Doc, _all_names: set[str]) -> list[ExtractedKnowledge]:
+    def _extract_knowledge(self, doc: Doc, _all_names: set[str], alias_map: dict[str, str]) -> list[ExtractedKnowledge]:
         knowledge: list[ExtractedKnowledge] = []
 
         for sent in doc.sents:
@@ -365,16 +481,19 @@ class ExtractorAgent:
             if len(subjects) < 2:
                 continue
 
+            character_name = self._resolve_name(character_name, alias_map)
+            subject_name = self._resolve_name(subjects[1], alias_map)
+
             knowledge.append(
                 ExtractedKnowledge(
                     character_name=character_name,
-                    subject_name=subjects[1],
+                    subject_name=subject_name,
                     knowledge_type=ktype,
                     details=sent.text.strip()[:200],
                 )
             )
 
-            logger.debug(f"Found knowledge (character: {character_name}, type: {ktype}, subject: {subjects[1]})")
+            logger.debug(f"Found knowledge (character: {character_name}, type: {ktype}, subject: {subject_name})")
 
         return knowledge
 

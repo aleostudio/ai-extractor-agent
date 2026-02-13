@@ -94,7 +94,7 @@ The response will be something like this payload:
             "name": "Rick Grimes",
             "entity_type": "character",
             "sub_type": "",
-            "description": "Rick Grimes si risveglia dal coma nell ospedale di King County.",
+            "description": "Rick Grimes si risveglia dal coma nell ospedale di King County. Rick \u00e8 confuso e spaventato.",
             "confidence": 1.0,
             "spacy_label": "PER",
             "start_char": 0,
@@ -111,36 +111,6 @@ The response will be something like this payload:
             "end_char": 62
         },
         {
-            "name": "Rick",
-            "entity_type": "character",
-            "sub_type": "",
-            "description": "Rick \u00e8 confuso e spaventato.",
-            "confidence": 1.0,
-            "spacy_label": "PER",
-            "start_char": 98,
-            "end_char": 102
-        },
-        {
-            "name": "Atlanta",
-            "entity_type": "location",
-            "sub_type": "",
-            "description": "Trova una pistola e cavalca verso Atlanta dove incontra Glenn Rhee, un ragazzo coraggioso.",
-            "confidence": 1.0,
-            "spacy_label": "LOC",
-            "start_char": 161,
-            "end_char": 168
-        },
-        {
-            "name": "Glenn Rhee",
-            "entity_type": "character",
-            "sub_type": "",
-            "description": "Trova una pistola e cavalca verso Atlanta dove incontra Glenn Rhee, un ragazzo coraggioso.",
-            "confidence": 1.0,
-            "spacy_label": "PER",
-            "start_char": 183,
-            "end_char": 193
-        },
-        {
             "name": "Lori Grimes",
             "entity_type": "character",
             "sub_type": "",
@@ -154,30 +124,40 @@ The response will be something like this payload:
             "name": "Carl Grimes",
             "entity_type": "character",
             "sub_type": "",
-            "description": "Rick trova sua moglie Lori Grimes e suo figlio Carl Grimes.",
+            "description": "Rick trova sua moglie Lori Grimes e suo figlio Carl Grimes. Carl diventa il suo specchio:",
             "confidence": 1.0,
             "spacy_label": "PER",
             "start_char": 350,
             "end_char": 361
         },
         {
-            "name": "Carl",
+            "name": "Glenn Rhee",
             "entity_type": "character",
             "sub_type": "",
-            "description": "Carl diventa il suo specchio:",
+            "description": "Trova una pistola e cavalca verso Atlanta dove incontra Glenn Rhee, un ragazzo coraggioso.",
             "confidence": 1.0,
             "spacy_label": "PER",
-            "start_char": 363,
-            "end_char": 367
+            "start_char": 183,
+            "end_char": 193
+        },
+        {
+            "name": "Atlanta",
+            "entity_type": "location",
+            "sub_type": "",
+            "description": "Trova una pistola e cavalca verso Atlanta dove incontra Glenn Rhee, un ragazzo coraggioso.",
+            "confidence": 1.0,
+            "spacy_label": "LOC",
+            "start_char": 161,
+            "end_char": 168
         }
     ],
     "state_changes": [
         {
-            "entity_name": "Rick",
+            "entity_name": "Rick Grimes",
             "state_key": "afraid",
             "category": "mental",
             "state_value": "afraid",
-            "severity": 0.6,
+            "severity": 0.5,
             "implications": [
                 "may_flee",
                 "reduced_courage"
@@ -185,44 +165,137 @@ The response will be something like this payload:
             "supersedes": ""
         },
         {
-            "entity_name": "Rick",
+            "entity_name": "Rick Grimes",
             "state_key": "confused",
             "category": "mental",
             "state_value": "confused",
-            "severity": 0.6,
+            "severity": 0.5,
             "implications": [
                 "may_act_randomly",
                 "reduced_perception"
             ],
             "supersedes": ""
+        },
+        {
+            "entity_name": "Glenn Rhee",
+            "state_key": "brave",
+            "category": "mental",
+            "state_value": "brave",
+            "severity": 0.5,
+            "implications": [
+                "resistance_to_fear",
+                "inspires_others"
+            ],
+            "supersedes": ""
+        },
+        {
+            "entity_name": "Rick Grimes",
+            "state_key": "leader",
+            "category": "social",
+            "state_value": "leader",
+            "severity": 0.6,
+            "implications": [
+                "authority",
+                "responsibility",
+                "target"
+            ],
+            "supersedes": ""
         }
     ],
-    "relationships": [],
+    "relationships": [
+        {
+            "source_name": "Rick Grimes",
+            "target_name": "Glenn Rhee",
+            "relationship_type": "FINDS",
+            "details": "Trova una pistola e cavalca verso Atlanta dove incontra Glenn Rhee, un ragazzo coraggioso."
+        },
+        {
+            "source_name": "Rick Grimes",
+            "target_name": "Glenn Rhee",
+            "relationship_type": "MEETS",
+            "details": "Trova una pistola e cavalca verso Atlanta dove incontra Glenn Rhee, un ragazzo coraggioso."
+        },
+        {
+            "source_name": "Rick Grimes",
+            "target_name": "Lori Grimes",
+            "relationship_type": "MARRIED_TO",
+            "details": "Rick trova sua moglie Lori Grimes e suo figlio Carl Grimes."
+        },
+        {
+            "source_name": "Rick Grimes",
+            "target_name": "Carl Grimes",
+            "relationship_type": "PARENT_OF",
+            "details": "Rick trova sua moglie Lori Grimes e suo figlio Carl Grimes."
+        },
+        {
+            "source_name": "Rick Grimes",
+            "target_name": "Carl Grimes",
+            "relationship_type": "FINDS",
+            "details": "Rick trova sua moglie Lori Grimes e suo figlio Carl Grimes."
+        }
+    ],
     "events": [
         {
+            "description": "Rick Grimes si risveglia dal coma nell ospedale di King County.",
+            "caused_by": "Rick Grimes",
+            "affected_entities": [
+                "King County"
+            ],
+            "event_type": "awakening"
+        },
+        {
             "description": "Trova una pistola e cavalca verso Atlanta dove incontra Glenn Rhee, un ragazzo coraggioso.",
-            "caused_by": "Glenn Rhee",
-            "affected_entities": [],
+            "caused_by": "Rick Grimes",
+            "affected_entities": [
+                "Atlanta",
+                "Glenn Rhee"
+            ],
             "event_type": "discovery"
         },
         {
+            "description": "Insieme fuggono da migliaia di vaganti che invadono le strade della citt\u00e0 distrutta.",
+            "caused_by": "Rick Grimes",
+            "affected_entities": [],
+            "event_type": "travel"
+        },
+        {
             "description": "Rick trova sua moglie Lori Grimes e suo figlio Carl Grimes.",
-            "caused_by": "Rick",
+            "caused_by": "Rick Grimes",
             "affected_entities": [
-                "lori grimes",
-                "Lori Grimes",
-                "Carl Grimes"
+                "Carl Grimes",
+                "Lori Grimes"
             ],
             "event_type": "discovery"
+        },
+        {
+            "description": "Carl diventa il suo specchio:",
+            "caused_by": "Carl Grimes",
+            "affected_entities": [],
+            "event_type": "transformation"
+        },
+        {
+            "description": "cresce in fretta, perde l\u2019innocenza, impara cosa significa sopravvivere.",
+            "caused_by": "Carl Grimes",
+            "affected_entities": [],
+            "event_type": "transformation"
+        },
+        {
+            "description": "Rick diventa leader non perch\u00e9 lo vuole, ma perch\u00e9 qualcuno deve prendere decisioni impossibili",
+            "caused_by": "Rick Grimes",
+            "affected_entities": [],
+            "event_type": "transformation"
         }
     ],
     "knowledge_updates": [],
     "facts": [
-        "Trova una pistola e cavalca verso Atlanta dove incontra Glenn Rhee, un ragazzo coraggioso."
+        "Rick diventa leader non perch\u00e9 lo vuole, ma perch\u00e9 qualcuno deve prendere decisioni impossibili",
+        "Rick \u00e8 confuso e spaventato.",
+        "Trova una pistola e cavalca verso Atlanta dove incontra Glenn Rhee, un ragazzo coraggioso.",
+        "Il corridoio \u00e8 pieno di cadaveri."
     ],
     "language": "it",
     "sentences_analyzed": 9,
-    "processing_time_ms": 20.79
+    "processing_time_ms": 16.18
 }
 ```
 

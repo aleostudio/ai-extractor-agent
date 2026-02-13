@@ -67,7 +67,7 @@ STATE_PATTERNS: dict[str, dict[str, Any]] = {
         "category": "physical",
         "implications": ["cannot_see", "reduced_combat", "vulnerable"],
     },
-    r"sordo|sorda|assordato|assordato": {
+    r"sordo|sorda|assordato|assordata": {
         "state_key": "deafened",
         "category": "physical",
         "implications": ["cannot_hear", "reduced_perception"],
@@ -123,7 +123,7 @@ STATE_PATTERNS: dict[str, dict[str, Any]] = {
         "category": "structural",
         "implications": ["dangerous", "spreading"],
     },
-    r"allagato|allagata|sommerso|sommersa|inondato|inondato": {
+    r"allagato|allagata|sommerso|sommersa|inondato|inondata": {
         "state_key": "flooded",
         "category": "structural",
         "implications": ["difficult_passage", "damaged_contents"],
@@ -143,7 +143,7 @@ STATE_PATTERNS: dict[str, dict[str, Any]] = {
         "category": "structural",
         "implications": ["hard_to_breach", "defended"],
     },
-    r"assediato|assediata|circondato|circondato|sotto assedio": {
+    r"assediato|assediata|circondato|circondata|sotto assedio": {
         "state_key": "besieged",
         "category": "structural",
         "implications": ["no_supplies", "under_attack"],
@@ -400,3 +400,49 @@ KNOW_PATTERNS: list[tuple[str, str]] = [
     (r"(?:ricorda|rammenta|si ricorda|ha memoria)\s+(?:di|che|del|della)", "remembers"),
     (r"(?:mente|inganna|nasconde la verità|finge)\s+(?:a|con|su|riguardo)", "lies_about"),
 ]
+
+
+# Proper noun stopwords (Italian words often POS-tagged as PROPN but not entities)
+PROPN_STOPWORDS: set[str] = {
+    "signore", "signora", "signor", "don", "donna", "sir",
+    "re", "regina", "principe", "principessa",
+    "capitano", "generale", "comandante", "tenente", "sergente", "soldato",
+    "dottore", "dottoressa", "professore", "professoressa",
+    "padre", "madre", "fratello", "sorella", "figlio", "figlia",
+    "maestro", "maestra", "capo",
+    "santo", "santa", "san",
+    "lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica",
+    "gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno",
+    "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre",
+}
+
+
+# Negation lemmas (Italian)
+NEGATION_LEMMAS: set[str] = {"non", "nemmeno", "neanche", "neppure", "mai", "mica"}
+
+
+# Severity scoring by state category (defaults)
+SEVERITY_BY_CATEGORY: dict[str, float] = {
+    "physical": 0.7,
+    "structural": 0.6,
+    "mental": 0.5,
+    "social": 0.5,
+    "possession": 0.4,
+    "environmental": 0.3,
+    "knowledge": 0.3,
+}
+
+# Severity overrides for extreme states
+SEVERITY_OVERRIDES: dict[str, float] = {
+    "dead": 1.0,
+    "critically_wounded": 0.9,
+    "destroyed": 0.9,
+    "burning": 0.8,
+    "insane": 0.8,
+    "paralyzed": 0.8,
+    "unconscious": 0.7,
+    "trapped": 0.7,
+    "restrained": 0.7,
+    "poisoned": 0.7,
+    "besieged": 0.7,
+}
